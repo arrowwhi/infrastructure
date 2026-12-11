@@ -37,7 +37,7 @@ func New(config Config, opts ...Option) (*Server, error) {
 	// Default middleware
 	r.Use(middleware.Recoverer)
 	r.Use(middlewares.RequestID)
-	r.Use(middlewares.RealIP)
+	r.Use(middlewares.RealIP(config.TrustedProxyHops))
 	r.Use(middlewares.NewLog(middlewares.LogOptions{DisableBodies: config.DisableBodyLogging}))
 
 	s := &Server{

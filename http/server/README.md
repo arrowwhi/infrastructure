@@ -82,6 +82,7 @@ func main() {
 | `HTTP_HTTP3_ENABLED` | `false` | HTTP/3 (QUIC) вместо HTTP/1.1+2; требует TLS |
 | `HTTP_SWAGGER_ENABLED` | `false` | Swagger UI |
 | `HTTP_DISABLE_BODY_LOGGING` (`DisableBodyLogging`, yaml `disable_body_logging`) | `false` | не писать в access-лог тела запросов/ответов (`request_body`, `response_body`); тела при этом не читаются и не буферизуются |
+| `HTTP_TRUSTED_PROXY_HOPS` (`TrustedProxyHops`, yaml `trusted_proxy_hops`) | `0` | сколько доверенных прокси перед сервисом; адрес клиента (`r.RemoteAddr`, `remote_addr` в логе) — этот элемент `X-Forwarded-For` справа. `0` — `r.RemoteAddr` не меняется. Один Traefik/nginx — `1`, CDN перед ним — `2` |
 | `DOCS_PATH`, `DOCS_SWAGGER_URL`, `DOCS_SPEC_FILE` | `/docs`, `/openapi.yaml`, `openapi.yaml` | где UI, по какому URL и из какого файла отдаётся спецификация |
 | `HTTP_TLS_ENABLED`, `HTTP_MTLS_ENABLED` | `false`, `false` | TLS и проверка клиентских сертификатов |
 | `HTTP_TLS_CERT_FILE`, `HTTP_TLS_KEY_FILE`, `HTTP_TLS_CA_FILE` | — | сертификаты файлами |
@@ -98,8 +99,8 @@ func main() {
 | `/docs/*`, `/openapi.yaml` | основной | при `HTTP_SWAGGER_ENABLED` |
 | `/metrics`, `/debug/pprof/*` | служебный | при `HTTP_METRICS_ENABLED` / `HTTP_PPROF_ENABLED` |
 
-Встроенные middleware (в этом порядке): `Recoverer` → `middlewares.RequestID` → `middlewares.RealIP`
-→ `middlewares.Log`, затем ваши из `WithMiddleware(s)`. Access-лог — одна запись
+Встроенные middleware (в этом порядке): `Recoverer` → `middlewares.RequestID` →
+`middlewares.RealIP(TrustedProxyHops)` → `middlewares.Log`, затем ваши из `WithMiddleware(s)`. Access-лог — одна запись
 `incoming HTTP request` на запрос (уровень по статусу: info / warn для 4xx / error для 5xx) с
 методом, путём, статусом, `latency`, `request_id` и телами запроса/ответа (до 512 КБ).
 Тела выключаются `DisableBodyLogging: true` / `HTTP_DISABLE_BODY_LOGGING=true` — для сервисов, у
@@ -137,4 +138,7 @@ func main() {
   Статус в записи — только выставленный через `WriteHeader`; без него будет `status_code: 0`.
 - `Run` сам ловит SIGINT/SIGTERM. Под `telegram` это безопасно, но остановка может начаться
   с сервера раньше, чем приложение отменит контекст.
+- За прокси задайте `TrustedProxyHops` (`HTTP_TRUSTED_PROXY_HOPS`) равным числу прокси: по умолчанию `0`,
+  и в `remote_addr` будет адрес прокси, а не клиента. `True-Client-IP` и `X-Real-IP` не читаются —
+  клиент подставляет их сам.
 - HTTP/3 не поддерживает `ReadTimeout`/`WriteTimeout` и останавливается без ожидания активных запросов.

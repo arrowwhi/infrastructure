@@ -50,6 +50,14 @@ type Config struct {
 	// в access-лог. По умолчанию тела логируются.
 	DisableBodyLogging bool `yaml:"disable_body_logging" env:"HTTP_DISABLE_BODY_LOGGING" env-default:"false"`
 
+	// TrustedProxyHops — сколько доверенных прокси стоит перед сервисом. Адрес
+	// клиента (r.RemoteAddr, remote_addr в access-логе) берётся из
+	// X-Forwarded-For: TrustedProxyHops-й элемент справа. Один обратный прокси
+	// (Traefik, nginx) — 1; CDN перед ним — 2. При 0 r.RemoteAddr не меняется:
+	// заголовки клиента не читаются. True-Client-IP и X-Real-IP не читаются
+	// никогда. Подробнее — middlewares.RealIP.
+	TrustedProxyHops int `yaml:"trusted_proxy_hops" env:"HTTP_TRUSTED_PROXY_HOPS" env-default:"0"`
+
 	// Pprof profiling endpoints
 	PprofEnabled bool `yaml:"pprof_enabled" env:"HTTP_PPROF_ENABLED" env-default:"false"`
 }

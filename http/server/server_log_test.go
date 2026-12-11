@@ -86,6 +86,44 @@ func TestServerDisableBodyLogging(t *testing.T) {
 	}
 }
 
+// TestServerTrustedProxyHops проверяет, какой адрес попадает в access-лог за
+// штатной цепочкой middleware server.New.
+func TestServerTrustedProxyHops(t *testing.T) {
+	tests := []struct {
+		name string
+		hops int
+		want string
+	}{
+		{name: "hops 0 logs the connection address", hops: 0, want: `"remote_addr":"10.0.0.5:41234"`},
+		{name: "hops 1 logs the address added by the proxy", hops: 1, want: `"remote_addr":"203.0.113.7"`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, err := New(Config{Host: "127.0.0.1", Port: "0", DisableBodyLogging: true, TrustedProxyHops: tt.hops})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+
+			srv.Router().Get("/ip", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			})
+
+			req := httptest.NewRequest(http.MethodGet, "/ip", nil)
+			req.RemoteAddr = "10.0.0.5:41234"
+			req.Header.Set("True-Client-IP", "198.51.100.1")
+			req.Header.Set("X-Real-IP", "198.51.100.2")
+			req.Header.Set("X-Forwarded-For", "198.51.100.3, 203.0.113.7")
+
+			out := captureStdout(t, func() { srv.Handler().ServeHTTP(httptest.NewRecorder(), req) })
+
+			if !strings.Contains(out, tt.want) {
+				t.Fatalf("access log has no %s: %q", tt.want, out)
+			}
+		})
+	}
+}
+
 // TestServerHijack проверяет апгрейд соединения (как у websocket.Accept) за штатной
 // цепочкой middleware server.New, включая access-лог.
 func TestServerHijack(t *testing.T) {
