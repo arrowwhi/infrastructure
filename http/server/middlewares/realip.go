@@ -1,41 +1,77 @@
 package middlewares
 
 import (
-	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 )
 
-var (
-	trueClientIP  = http.CanonicalHeaderKey("True-Client-IP")
-	xForwardedFor = http.CanonicalHeaderKey("X-Forwarded-For")
-	xRealIP       = http.CanonicalHeaderKey("X-Real-IP")
-)
+var xForwardedFor = http.CanonicalHeaderKey("X-Forwarded-For")
 
-// RealIP — middleware, который выставляет r.RemoteAddr,
-// основываясь на заголовках True-Client-IP, X-Real-IP или X-Forwarded-For (в порядке приоритета).
-func RealIP(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if rip := realIP(r); rip != "" {
-			r.RemoteAddr = rip
+// RealIP возвращает middleware, который выставляет r.RemoteAddr в адрес клиента
+// за trustedProxyHops доверенными прокси.
+//
+// Адрес берётся из X-Forwarded-For: trustedProxyHops-й элемент справа. Каждый
+// прокси дописывает в конец адрес того, кто к нему подключился, поэтому правые
+// trustedProxyHops элементов записаны нашими прокси, а всё левее мог прислать
+// сам клиент. Так адрес не подделать, даже если прокси не стирает входящий
+// X-Forwarded-For, а дописывает к нему. Несколько заголовков X-Forwarded-For
+// читаются как один список через запятую, по порядку.
+//
+// True-Client-IP и X-Real-IP не читаются: прокси обычно пропускает их от
+// клиента как есть, и по ним адрес подделывается.
+//
+// При trustedProxyHops <= 0 r.RemoteAddr не меняется (сервис принимает
+// соединения напрямую). Если элементов меньше trustedProxyHops или нужный
+// элемент — не IP-адрес, r.RemoteAddr тоже не меняется.
+func RealIP(trustedProxyHops int) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		if trustedProxyHops <= 0 {
+			return next
 		}
-		next.ServeHTTP(w, r)
-	})
+
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if ip, ok := forwardedIP(r.Header.Values(xForwardedFor), trustedProxyHops); ok {
+				r.RemoteAddr = ip
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
-func realIP(r *http.Request) string {
-	var ip string
-
-	if tcip := r.Header.Get(trueClientIP); tcip != "" {
-		ip = tcip
-	} else if xrip := r.Header.Get(xRealIP); xrip != "" {
-		ip = xrip
-	} else if xff := r.Header.Get(xForwardedFor); xff != "" {
-		ip, _, _ = strings.Cut(xff, ",")
+// forwardedIP возвращает hops-й элемент справа из значений X-Forwarded-For,
+// если это IP-адрес («адрес:порт» и «[адрес]:порт» тоже принимаются, порт
+// отбрасывается). Идёт справа налево без лишних выделений памяти.
+func forwardedIP(values []string, hops int) (string, bool) {
+	n := 0
+	for i := len(values) - 1; i >= 0; i-- {
+		v := values[i]
+		for {
+			idx := strings.LastIndexByte(v, ',')
+			n++
+			if n == hops {
+				return parseIP(v[idx+1:])
+			}
+			if idx < 0 {
+				break
+			}
+			v = v[:idx]
+		}
 	}
 
-	if ip == "" || net.ParseIP(ip) == nil {
-		return ""
+	return "", false
+}
+
+// parseIP разбирает «адрес», «адрес:порт» или «[адрес]:порт» и возвращает
+// адрес без порта; IPv4-in-IPv6 приводится к IPv4.
+func parseIP(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if addr, err := netip.ParseAddr(s); err == nil {
+		return addr.Unmap().String(), true
 	}
-	return ip
+	if ap, err := netip.ParseAddrPort(s); err == nil {
+		return ap.Addr().Unmap().String(), true
+	}
+
+	return "", false
 }

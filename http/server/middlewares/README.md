@@ -32,7 +32,8 @@ import (
 
 func main() {
 	r := chi.NewRouter()
-	r.Use(middlewares.RequestID, middlewares.RealIP, middlewares.Log)
+	// Перед сервисом один обратный прокси (Traefik, nginx) — адрес клиента берём из X-Forwarded-For.
+	r.Use(middlewares.RequestID, middlewares.RealIP(1), middlewares.Log)
 
 	r.Get("/orders/{id}", func(w http.ResponseWriter, r *http.Request) {
 		requestID, _ := r.Context().Value(middlewares.RequestIDKey).(string)
@@ -55,7 +56,7 @@ func main() {
 | Middleware | Поведение |
 |---|---|
 | `RequestID` | берёт `X-Request-ID` из запроса или генерирует UUID v4; кладёт в контекст под `RequestIDKey` |
-| `RealIP` | выставляет `r.RemoteAddr` из `True-Client-IP` → `X-Real-IP` → первого адреса `X-Forwarded-For` (если это валидный IP) |
+| `RealIP(trustedProxyHops)` | выставляет `r.RemoteAddr` в `trustedProxyHops`-й элемент `X-Forwarded-For` справа (без порта; IPv4-in-IPv6 — как IPv4). При `trustedProxyHops <= 0`, без заголовка, при элементах меньше `trustedProxyHops` или не-IP в нужном элементе `r.RemoteAddr` не меняется. `True-Client-IP` и `X-Real-IP` не читаются |
 | `Log` / `NewLog(LogOptions)` | одна запись `incoming HTTP request` после ответа: info (<400), warn (4xx), error (5xx; с ошибкой из `SetError`, если она есть) |
 
 Поля access-лога: `remote_addr`, `path`, `protocol`, `method`, `user_agent`, `status`, `status_code`,
@@ -79,14 +80,19 @@ r.Use(middlewares.NewLog(middlewares.LogOptions{DisableBodies: true}))
 
 ## Связь с другими пакетами
 
-- `http/server.New` подключает `Recoverer`, `RequestID`, `RealIP`, `NewLog(LogOptions{DisableBodies: cfg.DisableBodyLogging})`
-  в этом порядке.
+- `http/server.New` подключает `Recoverer`, `RequestID`, `RealIP(cfg.TrustedProxyHops)`,
+  `NewLog(LogOptions{DisableBodies: cfg.DisableBodyLogging})` в этом порядке.
 - Логи пишутся через `observability/logger` (уровень, маскирование, формат — из его конфигурации).
 
 ## Подводные камни
 
-- `RealIP` доверяет заголовкам безусловно. Без доверенного прокси перед сервисом клиент может
-  подставить любой IP.
+- `RealIP` берёт элемент справа: каждый прокси дописывает в конец `X-Forwarded-For` адрес того, кто к
+  нему подключился, поэтому правые `trustedProxyHops` элементов записали ваши прокси, а левее — что
+  угодно от клиента. Число должно точно совпадать с числом прокси: больше — и адрес снова
+  подделывается (клиент подставит лишний элемент слева), меньше — в лог попадёт адрес прокси.
+  При `0` сервис должен принимать соединения напрямую, иначе в `r.RemoteAddr` будет адрес прокси.
+- `True-Client-IP` и `X-Real-IP` не читаются: Traefik и многие другие прокси пропускают их от
+  клиента без изменений.
 - `RequestID` не возвращает `X-Request-ID` в ответе и не проверяет формат входящего значения.
 - `Log` читает тело запроса в память (до 512 КБ + 1 байт) и буферизует тело ответа (кроме режима
   `DisableBodies`): не подходит для больших загрузок.
