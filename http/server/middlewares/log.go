@@ -1,10 +1,12 @@
 package middlewares
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"time"
 
@@ -163,6 +165,19 @@ func (lrw *loggingResponseWriter) Write(b []byte) (int, error) {
 	}
 
 	return lrw.ResponseWriter.Write(b)
+}
+
+// Unwrap отдаёт исходный ResponseWriter для http.ResponseController.
+func (lrw *loggingResponseWriter) Unwrap() http.ResponseWriter { return lrw.ResponseWriter }
+
+// Hijack нужен для апгрейда соединения (WebSocket).
+func (lrw *loggingResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return http.NewResponseController(lrw.ResponseWriter).Hijack()
+}
+
+// Flush нужен для потоковых ответов (SSE и т. п.).
+func (lrw *loggingResponseWriter) Flush() {
+	_ = http.NewResponseController(lrw.ResponseWriter).Flush()
 }
 
 // addBodyToLog добавляет тело запроса/ответа в лог без экранирования кавычек для валидного JSON
