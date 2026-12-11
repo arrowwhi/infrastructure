@@ -1,13 +1,16 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func captureStdout(t *testing.T, fn func()) string {
@@ -78,6 +81,105 @@ func TestServerDisableBodyLogging(t *testing.T) {
 				if got := strings.Contains(out, key); got != tt.wantBodies {
 					t.Errorf("%s present = %v, want %v; output: %q", key, got, tt.wantBodies, out)
 				}
+			}
+		})
+	}
+}
+
+// TestServerHijack проверяет апгрейд соединения (как у websocket.Accept) за штатной
+// цепочкой middleware server.New, включая access-лог.
+func TestServerHijack(t *testing.T) {
+	const timeout = 5 * time.Second
+
+	tests := []struct {
+		name    string
+		disable bool
+	}{
+		{name: "bodies logged", disable: false},
+		{name: "DisableBodyLogging", disable: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, err := New(Config{Host: "127.0.0.1", Port: "0", DisableBodyLogging: tt.disable})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+
+			srv.Router().Get("/ws", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Connection", "Upgrade")
+				w.Header().Set("Upgrade", "test-proto")
+				w.WriteHeader(http.StatusSwitchingProtocols)
+
+				hj, ok := w.(http.Hijacker)
+				if !ok {
+					t.Errorf("ResponseWriter does not implement http.Hijacker")
+					return
+				}
+				conn, brw, err := hj.Hijack()
+				if err != nil {
+					t.Errorf("Hijack: %v", err)
+					return
+				}
+				defer conn.Close()
+
+				_, _ = brw.WriteString("pong")
+				_ = brw.Flush()
+			})
+
+			var (
+				status int
+				data   string
+			)
+
+			out := captureStdout(t, func() {
+				done := make(chan struct{})
+				ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					defer close(done)
+					srv.Handler().ServeHTTP(w, r)
+				}))
+				defer ts.Close()
+
+				conn, err := net.DialTimeout("tcp", strings.TrimPrefix(ts.URL, "http://"), timeout)
+				if err != nil {
+					t.Fatalf("dial: %v", err)
+				}
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(timeout))
+
+				_, err = io.WriteString(conn, "GET /ws HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: test-proto\r\n\r\n")
+				if err != nil {
+					t.Fatalf("write request: %v", err)
+				}
+
+				br := bufio.NewReader(conn)
+				resp, err := http.ReadResponse(br, nil)
+				if err != nil {
+					t.Fatalf("read response: %v", err)
+				}
+				status = resp.StatusCode
+
+				rest, err := io.ReadAll(br)
+				if err != nil {
+					t.Fatalf("read hijacked data: %v", err)
+				}
+				data = string(rest)
+
+				select {
+				case <-done:
+				case <-time.After(timeout):
+					t.Fatal("handler did not finish")
+				}
+			})
+
+			if status != http.StatusSwitchingProtocols {
+				t.Errorf("status = %d, want %d", status, http.StatusSwitchingProtocols)
+			}
+			if data != "pong" {
+				t.Errorf("hijacked data = %q, want %q", data, "pong")
+			}
+			if !strings.Contains(out, `"path":"/ws"`) || !strings.Contains(out, `"status_code":101`) {
+				t.Errorf("access log record for /ws with status_code 101 not found: %q", out)
 			}
 		})
 	}

@@ -89,8 +89,12 @@ r.Use(middlewares.NewLog(middlewares.LogOptions{DisableBodies: true}))
   подставить любой IP.
 - `RequestID` не возвращает `X-Request-ID` в ответе и не проверяет формат входящего значения.
 - `Log` читает тело запроса в память (до 512 КБ + 1 байт) и буферизует тело ответа (кроме режима
-  `DisableBodies`): не подходит для больших загрузок и стриминга; `ResponseWriter` не реализует `http.Flusher`, поэтому SSE
-  через него не работает.
+  `DisableBodies`): не подходит для больших загрузок.
+- Обёртка `ResponseWriter` в `Log` реализует `http.Hijacker`, `http.Flusher` и `Unwrap` (для
+  `http.ResponseController`), поэтому WebSocket (апгрейд через `Hijack`) и SSE (`Flush`) работают за
+  access-логом. Если исходный `ResponseWriter` их не поддерживает, `Hijack` вернёт ошибку
+  `http.ErrNotSupported`, а `Flush` ничего не сделает. Запись о таком запросе появляется, когда
+  обработчик завершится (для WebSocket — после закрытия соединения), со статусом, выставленным до `Hijack`.
 - `trace_id` попадает в access-лог только если спан создан **до** `Log` (в `http/server` это не так).
 - Если обработчик пишет тело без `WriteHeader`, в лог попадает `status_code: 0`.
 - `SetError` меняет `*r` на месте, и `Log` увидит ошибку, только если между ним и обработчиком никто
